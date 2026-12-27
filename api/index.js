@@ -230,6 +230,7 @@ module.exports = async function handler(req, res) {
   const path = originalPath.replace(/\/+$/, "") || "/";
 
   try {
+    // HEALTH CHECK
     if (method === "GET" && path === "/health") {
       return response(res, 200, {
         success: true,
@@ -512,133 +513,6 @@ module.exports = async function handler(req, res) {
 
       const b = await readBody(req);
 
-      const item = {
-        id: makeId(),
-        userId: user.id,
-        note: String(b.note || "").slice(0, 1000),
-        status: "pending",
-        createdAt: new Date().toISOString()
-      };
-
-      await pending.doc(item.id).set(item);
-
-      return response(res, 201, {
-        success: true,
-        pendingId: item.id
-      });
-    }
-
-    // USERS - ADMIN
-    if (method === "GET" && path === "/admin/users") {
-      const user = await verifyToken(req);
-
-      if (!user || user.role !== "admin") {
-        return response(res, 403, { success: false });
-      }
-
-      const snap = await users.get();
-
-      return response(res, 200, {
-        success: true,
-        users: snap.docs.map(doc => {
-          const u = doc.data();
-
-          return {
-            id: u.id,
-            username: u.username,
-            role: u.role,
-            active: u.active
-          };
-        })
-      });
-    }
-
-    // PENDING - ADMIN
-    if (method === "GET" && path === "/admin/pending") {
-      const user = await verifyToken(req);
-
-      if (!user || user.role !== "admin") {
-        return response(res, 403, { success: false });
-      }
-
-      const snap = await pending.get();
-
-      return response(res, 200, {
-        success: true,
-        pending: snap.docs.map(doc => doc.data())
-      });
-    }
-
-    return response(res, 404, {
-      success: false,
-      message: "Endpoint tidak ditemukan"
-    });
-
-  } catch (error) {
-    console.error("API error:", error.message);
-
-    return response(res, 400, {
-      success: false,
-      message: "Request tidak valid atau konfigurasi backend belum lengkap"
-    });
-  }
-};
-ccess: false,
-          message: "Data server tidak valid"
-        });
-      }
-
-      const item = {
-        id: makeId(),
-        name: b.name.trim(),
-        host: b.host,
-        port
-      };
-
-      await servers.doc(item.id).set(item);
-
-      return response(res, 201, {
-        success: true,
-        server: item
-      });
-    }
-
-    // DELETE SERVER - ADMIN
-    if (method === "DELETE" && path.startsWith("/delServer/")) {
-      const user = await verifyToken(req);
-
-      if (!user || user.role !== "admin") {
-        return response(res, 403, { success: false });
-      }
-
-      const serverId = decodeURIComponent(path.split("/").pop());
-      const ref = servers.doc(serverId);
-      const snap = await ref.get();
-
-      if (!snap.exists) {
-        return response(res, 404, {
-          success: false,
-          message: "Server tidak ditemukan"
-        });
-      }
-
-      await ref.delete();
-
-      return response(res, 200, {
-        success: true,
-        message: "Server dihapus"
-      });
-    }
-
-    // SUBMIT PENDING
-    if (method === "POST" && path === "/submitPending") {
-      const user = await verifyToken(req);
-
-      if (!user) {
-        return response(res, 401, { success: false });
-      }
-
-      const b = await readBody(req);
       const item = {
         id: makeId(),
         userId: user.id,
