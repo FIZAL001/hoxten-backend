@@ -1,3 +1,4 @@
+
 const crypto = require("crypto");
 const admin = require("firebase-admin");
 
@@ -7,6 +8,10 @@ const ADMIN_PASS = process.env.ADMIN_PASS;
 
 if (!JWT_SECRET || JWT_SECRET.length < 32) {
   throw new Error("JWT_SECRET harus minimal 32 karakter");
+}
+
+if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+  throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON belum diatur");
 }
 
 if (!admin.apps.length) {
@@ -39,7 +44,10 @@ function userDocId(username) {
     .digest("hex");
 }
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
+function hashPassword(
+  password,
+  salt = crypto.randomBytes(16).toString("hex")
+) {
   return {
     salt,
     hash: crypto.scryptSync(password, salt, 64).toString("hex")
@@ -72,6 +80,7 @@ function createToken(user, uid) {
   })).toString("base64url");
 
   const input = header + "." + payload;
+
   const signature = crypto
     .createHmac("sha256", JWT_SECRET)
     .update(input)
@@ -93,6 +102,7 @@ async function verifyToken(req) {
     if (parts.length !== 3) return null;
 
     const input = parts[0] + "." + parts[1];
+
     const expected = crypto
       .createHmac("sha256", JWT_SECRET)
       .update(input)
@@ -103,7 +113,9 @@ async function verifyToken(req) {
     if (
       expected.length !== actual.length ||
       !crypto.timingSafeEqual(expected, actual)
-    ) return null;
+    ) {
+      return null;
+    }
 
     const payload = JSON.parse(
       Buffer.from(parts[1], "base64url").toString()
@@ -188,6 +200,7 @@ async function readBody(req) {
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
+
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader(
     "Access-Control-Allow-Headers",
@@ -203,10 +216,18 @@ module.exports = async function handler(req, res) {
   }
 
   const method = req.method;
-  const path = new URL(
-    req.url,
-    "https://backend.invalid"
-  ).pathname.replace(/\/+$/, "") || "/";
+
+  // Ambil path asli dari rewrite Vercel.
+  const queryPath = req.query?.path;
+
+  const originalPath = typeof queryPath === "string"
+    ? "/" + queryPath.replace(/^\/+/, "")
+    : new URL(
+        req.url,
+        "https://backend.invalid"
+      ).pathname;
+
+  const path = originalPath.replace(/\/+$/, "") || "/";
 
   try {
     if (method === "GET" && path === "/health") {
@@ -321,8 +342,9 @@ module.exports = async function handler(req, res) {
 
       const fakeReq = {
         headers: {
-          authorization: token ? "Bearer " + token :
-            req.headers.authorization || ""
+          authorization: token
+            ? "Bearer " + token
+            : req.headers.authorization || ""
         }
       };
 
@@ -360,7 +382,10 @@ module.exports = async function handler(req, res) {
       const user = await verifyToken(req);
 
       if (!user) {
-        return response(res, 401, { success: false });
+        return response(res, 401, {
+          success: false,
+          message: "Token tidak valid"
+        });
       }
 
       const b = await readBody(req);
@@ -423,10 +448,142 @@ module.exports = async function handler(req, res) {
         typeof b.host !== "string" ||
         !/^[a-zA-Z0-9.-]+$/.test(b.host) ||
         !Number.isInteger(port) ||
-        port < 1 || port > 65535
+        port < 1 ||
+        port > 65535
       ) {
         return response(res, 400, {
           success: false,
+          message: "Data server tidak valid"
+        });
+      }
+
+      const item = {
+        id: makeId(),
+        name: b.name.trim(),
+        host: b.host,
+        port
+      };
+
+      await servers.doc(item.id).set(item);
+
+      return response(res, 201, {
+        success: true,
+        server: item
+      });
+    }
+
+    // DELETE SERVER - ADMIN
+    if (method === "DELETE" && path.startsWith("/delServer/")) {
+      const user = await verifyToken(req);
+
+      if (!user || user.role !== "admin") {
+        return response(res, 403, { success: false });
+      }
+
+      const serverId = decodeURIComponent(path.split("/").pop());
+      const ref = servers.doc(serverId);
+      const snap = await ref.get();
+
+      if (!snap.exists) {
+        return response(res, 404, {
+          success: false,
+          message: "Server tidak ditemukan"
+        });
+      }
+
+      await ref.delete();
+
+      return response(res, 200, {
+        success: true,
+        message: "Server dihapus"
+      });
+    }
+
+    // SUBMIT PENDING
+    if (method === "POST" && path === "/submitPending") {
+      const user = await verifyToken(req);
+
+      if (!user) {
+        return response(res, 401, {
+          success: false,
+          message: "Token tidak valid"
+        });
+      }
+
+      const b = await readBody(req);
+
+      const item = {
+        id: makeId(),
+        userId: user.id,
+        note: String(b.note || "").slice(0, 1000),
+        status: "pending",
+        createdAt: new Date().toISOString()
+      };
+
+      await pending.doc(item.id).set(item);
+
+      return response(res, 201, {
+        success: true,
+        pendingId: item.id
+      });
+    }
+
+    // USERS - ADMIN
+    if (method === "GET" && path === "/admin/users") {
+      const user = await verifyToken(req);
+
+      if (!user || user.role !== "admin") {
+        return response(res, 403, { success: false });
+      }
+
+      const snap = await users.get();
+
+      return response(res, 200, {
+        success: true,
+        users: snap.docs.map(doc => {
+          const u = doc.data();
+
+          return {
+            id: u.id,
+            username: u.username,
+            role: u.role,
+            active: u.active
+          };
+        })
+      });
+    }
+
+    // PENDING - ADMIN
+    if (method === "GET" && path === "/admin/pending") {
+      const user = await verifyToken(req);
+
+      if (!user || user.role !== "admin") {
+        return response(res, 403, { success: false });
+      }
+
+      const snap = await pending.get();
+
+      return response(res, 200, {
+        success: true,
+        pending: snap.docs.map(doc => doc.data())
+      });
+    }
+
+    return response(res, 404, {
+      success: false,
+      message: "Endpoint tidak ditemukan"
+    });
+
+  } catch (error) {
+    console.error("API error:", error.message);
+
+    return response(res, 400, {
+      success: false,
+      message: "Request tidak valid atau konfigurasi backend belum lengkap"
+    });
+  }
+};
+ccess: false,
           message: "Data server tidak valid"
         });
       }
